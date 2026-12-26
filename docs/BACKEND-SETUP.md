@@ -1,6 +1,8 @@
 # 后端安装与连接指南
 
-> **先读这一段**：潮汐启动台的公开 exe 包含桌面界面、状态编排和桥接脚本，**不包含**朋友 timetetng 的后端程序 `ww-manager`、Python 环境或游戏本体。0.8.0 起，首次运行可以选择「一键安装 ww-manager」由启动器在本机自动准备后端；也可以按本文手动安装并填写路径。整个过程都在你自己的电脑上完成，不需要注册潮汐账号，也不需要连接项目作者的电脑。启动器只在用户确认后下载官方 uv 发布包与 PyPI 上的 ww-manager，不会把后端打进 exe。
+> **先读这一段**：潮汐启动台的 Windows 安装包与 Linux AppImage 都包含桌面界面、状态编排和桥接脚本，**不包含**朋友 timetetng 的后端程序 `ww-manager`、Python 环境或游戏本体。0.8.0 起，首次运行可以选择「一键安装 ww-manager」由启动器在本机自动准备后端；也可以按本文手动安装并填写路径。整个过程都在你自己的电脑上完成，不需要注册潮汐账号，也不需要连接项目作者的电脑。启动器只在用户确认后下载官方 uv 发布包与 PyPI 上的 ww-manager，不会把后端打进 exe。
+>
+> **Linux 用户请看这里**：本文的截图式路径、PowerShell 命令与 `%LOCALAPPDATA%` / `%APPDATA%` 示例都以 Windows 为主。Linux 用户同样可以使用首次运行向导完成 ww-manager 后端、游戏目录、dwproton / Wine prefix 运行环境与壁纸主题；Linux 的启动器配置目录是 `$XDG_CONFIG_HOME/WwLauncher`（未设置时是 `~/.config/WwLauncher`）。手动安装 ww-manager 时请按上游仓库的 Linux 说明操作，并使用 Linux 下的 `ww` 可执行文件路径。Linux 的已知限制（`.deb` 暂未发布，请先用 AppImage）见 [README 的 Linux 支持与已知限制](../README.md#linux-支持与-v090-已知限制)。
 
 ## 它是怎么连接后端的
 
@@ -18,7 +20,7 @@ ww-manager（你安装的后端）── 读写本机游戏目录
 1. 打开潮汐启动台。检测到没有可用的 `ww-manager` 或没有游戏目录时，会自动弹出「初始化启动台」。也可以稍后点「稍后再说」退出向导；已经正确配置好的旧环境不会被强制改安装来源。
 2. 在「后端 ww-manager」步骤点 **一键安装 ww-manager**。启动器会把官方 uv 发布包下载到 `%LOCALAPPDATA%\WwLauncher\backend\uv`，然后执行 `uv tool install ww-manager --python 3.13`，把 ww-manager、托管 Python 3.13、工具与缓存装进 `%LOCALAPPDATA%\WwLauncher\backend` 下的 `tools/`、`bin/`、`python/`、`cache/`，并在 `config.ini` 写入 `WwExe=`。不会改动系统里其他 uv 安装。
 3. 在「游戏目录」步骤点 **选择游戏目录…**：已经安装游戏就选择包含 `Wuthering Waves.exe` 的文件夹（也可以选它的外层 `Wuthering Waves` 目录，启动器会查找内层 `Wuthering Waves Game`）；还没安装游戏可以选一个已有的空目录作为下载目标，稍后在主界面点「下载游戏」。
-4. 两步都完成后点 **进入启动台**。右上角显示「已连接 ww-manager …」并读到当前服务器与版本，就表示连接成功。
+4. 完成后续步骤后点 **进入启动台**（Windows 是壁纸与主题；Linux 还会在已有游戏目录时多一个运行环境检查与安装步骤）。右上角显示「已连接 ww-manager …」并读到当前服务器与版本，就表示连接成功。
 
 自动安装需要能访问 GitHub 与 PyPI（uv 还会下载托管的 Python）。安装或更新过程中可以取消；再次操作会继续使用已下载好的 uv 或重新准备缺失部分。自动安装取得的是当时最新的 uv 与 PyPI 上的 ww-manager，**不是 exe 内嵌的固定后端版本**；如果新版上游接口有变化导致连接或工具报错，请先向朋友确认兼容版本，再按上游说明回退。
 
