@@ -21,10 +21,12 @@ import type {
   LatestVersions,
   LauncherApi,
   LaunchRequest,
+  LaunchSettings,
   OperationResult,
   PendingDownload,
   RunEvent,
   RunEventListener,
+  RuntimeStatus,
   SettingMutation,
   SettingsPayload,
   StatusInfo,
@@ -109,6 +111,18 @@ export function createTauriApi(): LauncherApi {
     },
     unsetSetting(key: string) {
       return invoke<SettingMutation>('unset_setting', { key });
+    },
+    runtimeStatus() {
+      return invoke<RuntimeStatus>('runtime_status');
+    },
+    runtimeInstall() {
+      return invoke<RuntimeStatus>('runtime_install');
+    },
+    launchSettings() {
+      return invoke<LaunchSettings>('launch_settings');
+    },
+    saveLaunchSettings(settings: LaunchSettings) {
+      return invoke<LaunchSettings>('save_launch_settings', { settings });
     },
     cleanupSummary() {
       return invoke<CleanupSummary>('cleanup_summary');

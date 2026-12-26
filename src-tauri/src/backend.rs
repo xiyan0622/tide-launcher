@@ -25,6 +25,7 @@ use crate::config;
 use crate::process::{self, emit_log};
 use crate::state::AppState;
 
+#[cfg(windows)]
 const UV_FETCH_SCRIPT: &str = include_str!("../resources/uv_fetch.ps1");
 const PYPI_PROBE_SOURCE: &str = include_str!("../resources/ww_pypi_probe.py");
 const UV_RELEASE_BASE: &str = "https://github.com/astral-sh/uv/releases/latest/download/";
@@ -52,9 +53,28 @@ pub struct BackendInfo {
     /// Configured game directory that actually exists on disk.
     pub game_dir: Option<String>,
     pub game_exe: Option<String>,
+    /// Game directory has recognizable state from ww-manager or native game files.
+    pub game_initialized: bool,
+    /// Version read from the game directory without ww-manager state.
+    pub game_version: Option<String>,
+    /// Server read from the game directory without ww-manager state.
+    pub game_server: Option<String>,
+    /// Active quality tier read from the game directory without ww-manager state.
+    pub game_tier: Option<String>,
+    /// Native game files identify version, server and quality tier.
+    pub game_detected: bool,
     /// Game directory is configured but missing on disk.
     pub game_dir_missing: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStateInfo {
+    pub version: Option<String>,
+    pub server: Option<String>,
+    pub active_tier: Option<String>,
+    pub installed_tiers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -85,9 +105,14 @@ fn nonempty_env(name: &str) -> Option<String> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    env::var_os("USERPROFILE")
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env::var_os(key)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+fn ww_exe_name() -> &'static str {
+    if cfg!(windows) { "ww.exe" } else { "ww" }
 }
 
 pub fn backend_dir() -> PathBuf {
@@ -127,7 +152,11 @@ pub fn managed_ww_exe() -> PathBuf {
 }
 
 pub fn managed_python() -> PathBuf {
-    tools_dir().join("ww-manager").join("Scripts").join("python.exe")
+    if cfg!(windows) {
+        tools_dir().join("ww-manager").join("Scripts").join("python.exe")
+    } else {
+        tools_dir().join("ww-manager").join("bin").join("python")
+    }
 }
 
 /// Every uv invocation for the managed install gets these directories so the
@@ -267,6 +296,240 @@ fn is_managed_path(path: &Path) -> bool {
     path.starts_with(backend_dir())
 }
 
+
+fn game_state_initialized(game_dir: &Path) -> bool {
+    let path = game_dir.join(".ww_manager").join("state.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(state) = value.as_object() else {
+        return false;
+    };
+    let tier_ok = matches!(
+        state.get("active_tier").and_then(|value| value.as_str()),
+        Some("sd" | "hd" | "uhd")
+    );
+    let versions_ok = state
+        .get("versions")
+        .and_then(|value| value.as_object())
+        .is_some_and(|versions| {
+            !versions.is_empty()
+                && versions
+                    .values()
+                    .all(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+        });
+    tier_ok && versions_ok
+}
+
+fn read_json_object(path: &Path) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    value.is_object().then_some(value)
+}
+
+fn json_text(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+fn server_from_text(text: &str) -> Option<&'static str> {
+    let lowered = text.to_ascii_lowercase();
+    if lowered.contains("bilibili") {
+        Some("bilibili")
+    } else if lowered.contains("global") || lowered.contains("oversea") {
+        Some("global")
+    } else if lowered.contains("official") || lowered.contains("mainland") {
+        Some("cn")
+    } else {
+        None
+    }
+}
+
+fn server_from_app_id(app_id: &str) -> Option<&'static str> {
+    match app_id.trim() {
+        "10003" => Some("cn"),
+        "10004" => Some("bilibili"),
+        "50004" => Some("global"),
+        _ => None,
+    }
+}
+
+fn read_sdk_state(game_dir: &Path) -> (Option<String>, Option<String>) {
+    let paths = [
+        (
+            "cn",
+            "Client/Binaries/Win64/ThirdParty/KrPcSdk_Mainland/KRSDKRes/KRSDKConfig.json",
+        ),
+        (
+            "global",
+            "Client/Binaries/Win64/ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKConfig.json",
+        ),
+    ];
+    let mut version = None;
+    let mut server = None;
+    for (fallback_server, relative) in paths {
+        let Some(data) = read_json_object(&game_dir.join(relative)) else {
+            continue;
+        };
+        if version.is_none() {
+            version = json_text(&data, "KR_GameVersion");
+        }
+        if server.is_none() {
+            let channel = ["KR_ChannelName", "KR_PackageName", "KR_ChannelId"]
+                .iter()
+                .filter_map(|key| json_text(&data, key))
+                .collect::<Vec<_>>()
+                .join(" ");
+            server = server_from_text(&channel).map(ToString::to_string);
+            if server.is_none() {
+                server = Some(fallback_server.to_string());
+            }
+        }
+    }
+    (version, server)
+}
+
+fn is_version_dir(name: &str) -> bool {
+    name.contains('.') && name.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn version_key(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn latest_version(mut versions: Vec<String>) -> Option<String> {
+    versions.sort_by(|a, b| version_key(a).cmp(&version_key(b)));
+    versions.pop()
+}
+
+fn version_dirs(game_dir: &Path) -> Vec<String> {
+    let mut versions = Vec::new();
+    let resources = game_dir.join("Client/Saved/Resources");
+    if let Ok(entries) = fs::read_dir(&resources) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().is_dir() && name.to_ascii_lowercase() != "video" && is_version_dir(&name) {
+                versions.push(name);
+            }
+        }
+    }
+    let video = resources.join("Video");
+    if let Ok(tiers) = fs::read_dir(&video) {
+        for tier in tiers.flatten() {
+            if let Ok(entries) = fs::read_dir(tier.path()) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if entry.path().is_dir() && is_version_dir(&name) {
+                        versions.push(name);
+                    }
+                }
+            }
+        }
+    }
+    versions
+}
+
+fn content_present(game_dir: &Path, tier: &str) -> bool {
+    let directory = game_dir.join("Client/Content").join(tier.to_ascii_uppercase());
+    fs::read_dir(directory)
+        .map(|mut entries| entries.any(|entry| entry.map(|item| item.path().is_file()).unwrap_or(false)))
+        .unwrap_or(false)
+}
+
+fn marker_version(game_dir: &Path, pack: &str) -> Option<String> {
+    let data = read_json_object(&game_dir.join("launcherDownloadConfig").join(format!("{pack}.json")))?;
+    (json_text(&data, "packName").as_deref() == Some(pack))
+        .then(|| json_text(&data, "version"))
+        .flatten()
+}
+
+fn bundle_version(config: &serde_json::Value, tier: &str) -> Option<String> {
+    let record = config.get("bundles")?.get(tier.to_ascii_uppercase())?;
+    json_text(record, "version")
+}
+
+pub fn detect_game_state(game_dir: &Path) -> GameStateInfo {
+    let (sdk_version, sdk_server) = read_sdk_state(game_dir);
+    let config = read_json_object(&game_dir.join("launcherDownloadConfig.json"));
+    let config_version = config.as_ref().and_then(|value| json_text(value, "version"));
+    let config_server = config
+        .as_ref()
+        .and_then(|value| json_text(value, "appId"))
+        .and_then(|app_id| server_from_app_id(&app_id).map(ToString::to_string));
+    let version = sdk_version
+        .or(config_version)
+        .or_else(|| latest_version(version_dirs(game_dir)));
+    let server = sdk_server.or(config_server).or_else(|| {
+        if game_dir.join("Client/Binaries/Win64/ThirdParty/KrPcSdk_Global").is_dir() {
+            Some("global".to_string())
+        } else if game_dir.join("Client/Binaries/Win64/ThirdParty/KrPcSdk_Mainland").is_dir() {
+            Some("cn".to_string())
+        } else {
+            None
+        }
+    });
+
+    let tiers = ["hd", "sd", "uhd"];
+    let mut installed = Vec::new();
+    for tier in tiers {
+        let present = content_present(game_dir, tier);
+        let bundle = config.as_ref().and_then(|value| bundle_version(value, tier));
+        let marker = marker_version(game_dir, tier);
+        if !present && !(bundle.is_some() && marker.is_some()) {
+            continue;
+        }
+        if bundle.or(marker).or_else(|| version.clone()).is_some() {
+            installed.push(tier.to_string());
+        }
+    }
+    let bundle_tiers = config
+        .as_ref()
+        .and_then(|value| value.get("bundles"))
+        .and_then(serde_json::Value::as_object)
+        .map(|bundles| {
+            tiers
+                .iter()
+                .filter(|tier| bundles.contains_key(&tier.to_ascii_uppercase()))
+                .map(|tier| tier.to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let active_tier = if bundle_tiers.len() == 1 {
+        bundle_tiers.first().cloned()
+    } else if installed.iter().any(|tier| tier == "hd") {
+        Some("hd".to_string())
+    } else if installed.iter().any(|tier| tier == "uhd") {
+        Some("uhd".to_string())
+    } else if installed.iter().any(|tier| tier == "sd") {
+        Some("sd".to_string())
+    } else if let Some(first) = bundle_tiers.first() {
+        Some(first.clone())
+    } else {
+        Some("hd".to_string())
+    };
+    GameStateInfo {
+        version,
+        server,
+        active_tier,
+        installed_tiers: installed,
+    }
+}
+
+fn state_active_tier(game_dir: &Path) -> Option<String> {
+    let data = read_json_object(&game_dir.join(".ww_manager").join("state.json"))?;
+    json_text(&data, "active_tier").filter(|tier| matches!(tier.as_str(), "sd" | "hd" | "uhd"))
+}
+
 pub fn info() -> BackendInfo {
     let cfg = config::load();
     let ww = cfg.ww_exe.clone().filter(|path| path.is_file());
@@ -296,13 +559,29 @@ pub fn info() -> BackendInfo {
         .clone()
         .filter(|path| path.is_file())
         .map(|path| path.to_string_lossy().into_owned());
+    let state_valid = existing_dir
+        .as_deref()
+        .is_some_and(game_state_initialized);
+    let detected = existing_dir
+        .as_deref()
+        .map(detect_game_state)
+        .unwrap_or_default();
+    let game_detected = detected.version.is_some()
+        && detected.server.is_some()
+        && detected.active_tier.is_some();
+    let game_initialized = state_valid || game_detected;
+    let game_tier = existing_dir
+        .as_deref()
+        .and_then(state_active_tier)
+        .or(detected.active_tier);
     let managed = ww.as_deref().map(is_managed_path).unwrap_or(false);
+    let exe = ww_exe_name();
     let error = match (&cfg.ww_exe, &ww, &version) {
         (Some(path), Some(_), None) => Some(format!(
-            "找到 ww.exe（{}）但无法读取版本，可能在安装过程中损坏。",
+            "找到 {exe}（{}）但无法读取版本，可能在安装过程中损坏。",
             path.display()
         )),
-        (Some(path), None, _) => Some(format!("配置的 ww.exe 不存在：{}", path.display())),
+        (Some(path), None, _) => Some(format!("配置的 {exe} 不存在：{}", path.display())),
         (None, _, _) => Some("未找到 ww-manager 后端。".to_string()),
         _ => None,
     };
@@ -317,6 +596,11 @@ pub fn info() -> BackendInfo {
         uv_ready: uv_exe().is_file(),
         game_dir: existing_dir.map(|path| path.to_string_lossy().into_owned()),
         game_exe,
+        game_initialized,
+        game_version: detected.version,
+        game_server: detected.server,
+        game_tier,
+        game_detected,
         game_dir_missing,
         error,
     }
@@ -333,10 +617,16 @@ fn powershell_exe() -> PathBuf {
 }
 
 fn uv_asset_name() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "uv-aarch64-pc-windows-msvc.zip"
+    if cfg!(windows) {
+        if cfg!(target_arch = "aarch64") {
+            "uv-aarch64-pc-windows-msvc.zip"
+        } else {
+            "uv-x86_64-pc-windows-msvc.zip"
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        "uv-aarch64-unknown-linux-gnu.tar.gz"
     } else {
-        "uv-x86_64-pc-windows-msvc.zip"
+        "uv-x86_64-unknown-linux-gnu.tar.gz"
     }
 }
 
@@ -404,8 +694,84 @@ fn download_uv(app: &AppHandle, state: &AppState, action: &str) -> Result<(), St
 }
 
 #[cfg(not(windows))]
-fn download_uv(_app: &AppHandle, _state: &AppState, _action: &str) -> Result<(), String> {
-    Err("自动安装后端目前只支持 Windows。".to_string())
+fn download_uv(app: &AppHandle, state: &AppState, action: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(tmp_dir()).map_err(|e| format!("无法创建后端目录：{e}"))?;
+    fs::create_dir_all(uv_dir()).map_err(|e| format!("无法创建 uv 目录：{e}"))?;
+    let url = format!("{UV_RELEASE_BASE}{}", uv_asset_name());
+    let archive = tmp_dir().join("uv.tar.gz");
+    let _ = fs::remove_file(&archive);
+    emit_log(app, action, "[提示] 正在从 GitHub 下载 uv…".to_string(), None);
+    let mut curl = process::hidden_command("curl");
+    curl.args(["-fL", "--retry", "5", "--retry-delay", "3", "--retry-all-errors", "-o"])
+        .arg(&archive)
+        .arg(&url);
+    let captured = match process::capture_cancellable(curl, FETCH_TIMEOUT, state) {
+        Ok(captured) => captured,
+        Err(error) => {
+            let _ = fs::remove_file(&archive);
+            if state.is_cancelled() {
+                return Err("已取消".to_string());
+            }
+            return Err(format!("下载 uv 失败：{error}"));
+        }
+    };
+    if captured.exit_code != 0 {
+        let _ = fs::remove_file(&archive);
+        return Err(format!("下载 uv 失败：{}", detail_of(&captured)));
+    }
+    let unpack = tmp_dir().join("uv-unpack");
+    let _ = fs::remove_dir_all(&unpack);
+    fs::create_dir_all(&unpack).map_err(|e| format!("无法创建解压目录：{e}"))?;
+    let mut tar = process::hidden_command("tar");
+    tar.arg("-xzf").arg(&archive).arg("-C").arg(&unpack);
+    let unpacked = match process::capture_cancellable(tar, FETCH_TIMEOUT, state) {
+        Ok(captured) => captured,
+        Err(error) => {
+            let _ = fs::remove_file(&archive);
+            let _ = fs::remove_dir_all(&unpack);
+            if state.is_cancelled() {
+                return Err("已取消".to_string());
+            }
+            return Err(format!("解压 uv 失败：{error}"));
+        }
+    };
+    let _ = fs::remove_file(&archive);
+    if unpacked.exit_code != 0 {
+        let _ = fs::remove_dir_all(&unpack);
+        return Err(format!("解压 uv 失败：{}", detail_of(&unpacked)));
+    }
+    let binary = fs::read_dir(&unpack)
+        .ok()
+        .and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("uv"))
+                .find(|candidate| candidate.is_file())
+        })
+        .or_else(|| {
+            fs::read_dir(&unpack)
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.path())
+                        .find(|candidate| candidate.is_file())
+                })
+        });
+    let Some(binary) = binary else {
+        let _ = fs::remove_dir_all(&unpack);
+        return Err("uv 压缩包里没有找到 uv 可执行文件。".to_string());
+    };
+    let target = uv_exe();
+    let _ = fs::remove_file(&target);
+    let copied = fs::copy(&binary, &target)
+        .map_err(|e| format!("无法写入 {}：{e}", target.display()));
+    let _ = fs::remove_dir_all(&unpack);
+    copied?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("无法设置 uv 可执行权限：{e}"))?;
+    Ok(())
 }
 
 fn ensure_uv(app: &AppHandle, state: &AppState, action: &str) -> Result<PathBuf, String> {
@@ -414,7 +780,7 @@ fn ensure_uv(app: &AppHandle, state: &AppState, action: &str) -> Result<PathBuf,
     }
     download_uv(app, state, action)?;
     if !uv_works() {
-        return Err("uv 已下载，但无法运行 uv.exe --version。".to_string());
+        return Err(format!("uv 已下载，但无法运行 {} --version。", uv_exe().display()));
     }
     emit_log(
         app,
@@ -448,9 +814,6 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<BackendInfo, String>
 }
 
 fn install_inner(app: &AppHandle, state: &AppState) -> Result<BackendInfo, String> {
-    if !cfg!(windows) {
-        return Err("自动安装后端目前只支持 Windows。".to_string());
-    }
     emit_log(app, ACTION_INSTALL, "[开始] 准备安装 ww-manager 后端…", None);
     let uv = ensure_uv(app, state, ACTION_INSTALL)?;
     emit_log(
@@ -483,7 +846,10 @@ fn install_inner(app: &AppHandle, state: &AppState) -> Result<BackendInfo, Strin
     }
     let ww = managed_ww_exe();
     if !ww.is_file() {
-        return Err("uv 已完成安装，但没有找到启动器目录下的 ww.exe。".to_string());
+        return Err(format!(
+            "uv 已完成安装，但没有找到启动器目录下的 {}。",
+            ww_exe_name()
+        ));
     }
     let ww_text = ww.to_string_lossy().into_owned();
     config::save_launcher_values(&[("WwExe", ww_text.as_str())])?;
@@ -528,9 +894,6 @@ pub fn update(app: &AppHandle, state: &AppState) -> Result<BackendInfo, String> 
 }
 
 fn update_inner(app: &AppHandle, state: &AppState) -> Result<BackendInfo, String> {
-    if !cfg!(windows) {
-        return Err("自动更新后端目前只支持 Windows。".to_string());
-    }
     let cfg = config::load();
     let found = cfg.ww_exe.clone().filter(|path| path.is_file());
     let managed_target = found.as_deref().map(is_managed_path).unwrap_or(true);
@@ -597,13 +960,16 @@ fn find_external_uv() -> Option<PathBuf> {
         }
     }
     let mut candidates = Vec::new();
+    let uv_name = if cfg!(windows) { "uv.exe" } else { "uv" };
     if let Some(home) = home_dir() {
-        candidates.push(home.join(".local").join("bin").join("uv.exe"));
-        candidates.push(home.join(".cargo").join("bin").join("uv.exe"));
+        candidates.push(home.join(".local").join("bin").join(uv_name));
+        candidates.push(home.join(".cargo").join("bin").join(uv_name));
     }
-    if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(&local).join("Programs").join("uv").join("uv.exe"));
-        candidates.push(PathBuf::from(local).join("uv").join("uv.exe"));
+    if cfg!(windows) {
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(&local).join("Programs").join("uv").join("uv.exe"));
+            candidates.push(PathBuf::from(local).join("uv").join("uv.exe"));
+        }
     }
     if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
         return Some(found);
@@ -627,8 +993,20 @@ fn resolve_game_dir(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     if nested_exe.is_file() {
         return Ok((nested, nested_exe));
     }
+    let client_relative = Path::new("Client")
+        .join("Binaries")
+        .join("Win64")
+        .join("Client-Win64-Shipping.exe");
+    let direct_client = path.join(&client_relative);
+    if direct_client.is_file() {
+        return Ok((path.to_path_buf(), direct_client));
+    }
+    let nested_client = nested.join(&client_relative);
+    if nested_client.is_file() {
+        return Ok((nested, nested_client));
+    }
     Err(format!(
-        "没有在「{}」里找到 Wuthering Waves.exe，请选择包含游戏本体的目录。",
+        "没有在「{}」里找到 Wuthering Waves.exe 或 Client-Win64-Shipping.exe，请选择包含游戏本体的目录。",
         path.display()
     ))
 }
@@ -691,7 +1069,24 @@ pub fn pick_game_dir() -> Result<Option<GameDirPick>, String> {
 
 #[cfg(not(windows))]
 pub fn pick_game_dir() -> Result<Option<GameDirPick>, String> {
-    Err("选择游戏目录目前只支持 Windows。".to_string())
+    let Some(picked) = crate::dialog::pick_folder(
+        "选择《鸣潮》游戏目录（包含 Client-Win64-Shipping.exe 或 Wuthering Waves.exe 的文件夹）",
+    )?
+    else {
+        return Ok(None);
+    };
+    match resolve_game_dir(&picked) {
+        Ok((dir, exe)) => Ok(Some(GameDirPick {
+            path: dir.to_string_lossy().into_owned(),
+            game_exe: exe.to_string_lossy().into_owned(),
+            detected: true,
+        })),
+        Err(_) => Ok(Some(GameDirPick {
+            path: picked.to_string_lossy().into_owned(),
+            game_exe: String::new(),
+            detected: false,
+        })),
+    }
 }
 
 /// Validate the chosen directory and persist GameDir/GameExe into config.ini.
@@ -755,6 +1150,96 @@ mod tests {
         assert_eq!(dir, nested);
         assert_eq!(exe, nested.join("Wuthering Waves.exe"));
         assert!(resolve_game_dir(&root.join("missing")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_test_file(root: &Path, relative: &str, content: &str) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn detects_official_sd_bilibili_state() {
+        let root = std::env::temp_dir().join(format!("ww-backend-detect-sd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write_test_file(
+            &root,
+            "Client/Binaries/Win64/ThirdParty/KrPcSdk_Mainland/KRSDKRes/KRSDKConfig.json",
+            r#"{"KR_GameVersion":"4.0.0","KR_ChannelName":"bilibili_PC","KR_PackageName":"com.kurogame.mingchao.bilibili"}"#,
+        );
+        write_test_file(
+            &root,
+            "launcherDownloadConfig.json",
+            r#"{"version":"4.0.0","appId":"10004","bundles":{"SD":{"version":"4.0.0","resourcePacks":["common","sd"]}}}"#,
+        );
+        write_test_file(&root, "launcherDownloadConfig/sd.json", r#"{"packName":"sd","version":"4.0.0"}"#);
+        write_test_file(&root, "Client/Content/SD/pakchunk1-SD-WindowsNoEditor.pak", "x");
+
+        let state = detect_game_state(&root);
+
+        assert_eq!(state.version.as_deref(), Some("4.0.0"));
+        assert_eq!(state.server.as_deref(), Some("bilibili"));
+        assert_eq!(state.active_tier.as_deref(), Some("sd"));
+        assert_eq!(state.installed_tiers, vec!["sd".to_string()]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_hd_default_and_empty_directory() {
+        let root = std::env::temp_dir().join(format!("ww-backend-detect-hd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write_test_file(
+            &root,
+            "Client/Binaries/Win64/ThirdParty/KrPcSdk_Mainland/KRSDKRes/KRSDKConfig.json",
+            r#"{"KR_GameVersion":"3.9.0","KR_ChannelName":"official_PC"}"#,
+        );
+        write_test_file(&root, "Client/Content/HD/pakchunk1-HD-WindowsNoEditor.pak", "x");
+        let state = detect_game_state(&root);
+        assert_eq!(state.version.as_deref(), Some("3.9.0"));
+        assert_eq!(state.server.as_deref(), Some("cn"));
+        assert_eq!(state.active_tier.as_deref(), Some("hd"));
+        assert_eq!(state.installed_tiers, vec!["hd".to_string()]);
+
+        let empty = std::env::temp_dir().join(format!("ww-backend-detect-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&empty);
+        fs::create_dir_all(&empty).unwrap();
+        let state = detect_game_state(&empty);
+        assert!(state.version.is_none());
+        assert!(state.server.is_none());
+        assert_eq!(state.active_tier.as_deref(), Some("hd"));
+        assert!(state.installed_tiers.is_empty());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn detects_version_from_resource_directories() {
+        let root = std::env::temp_dir().join(format!("ww-backend-detect-res-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write_test_file(&root, "Client/Saved/Resources/Video/sd/4.0.0/VideoManifest.json", "{}");
+        write_test_file(&root, "Client/Content/SD/pakchunk1-SD-WindowsNoEditor.pak", "x");
+        let state = detect_game_state(&root);
+        assert_eq!(state.version.as_deref(), Some("4.0.0"));
+        assert_eq!(state.active_tier.as_deref(), Some("sd"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_valid_game_state_only() {
+        let root = std::env::temp_dir().join(format!("ww-backend-state-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".ww_manager")).unwrap();
+        assert!(!game_state_initialized(&root));
+        let state = root.join(".ww_manager/state.json");
+        fs::write(&state, r#"{"active_tier":"hd","versions":{"hd":"4.0.0"}}"#).unwrap();
+        assert!(game_state_initialized(&root));
+        fs::write(&state, r#"{"active_tier":"hd","versions":{}}"#).unwrap();
+        assert!(!game_state_initialized(&root));
+        fs::write(&state, "not json").unwrap();
+        assert!(!game_state_initialized(&root));
         let _ = fs::remove_dir_all(&root);
     }
 }

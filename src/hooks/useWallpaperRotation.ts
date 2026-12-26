@@ -77,14 +77,27 @@ export function useWallpaperRotation(
       setOrder(shuffledOrder(length));
       setCursor(0);
     }
-  }, [list, mode]);
+  }, [list, mode, fixedKey]);
 
+  const persistFixedKey = useCallback(
+    (index: number) => {
+      if (mode !== 'fixed' || list.length === 0) return;
+      const normalized = ((index % list.length) + list.length) % list.length;
+      const asset = list[orderRef.current[normalized] ?? normalized];
+      if (asset) onFixedKeyRef.current?.(keyOfRef.current(asset));
+    },
+    [mode, list],
+  );
   const goNext = useCallback(() => {
-    setCursor((value) => value + 1);
-  }, []);
+    const next = cursorRef.current + 1;
+    persistFixedKey(next);
+    setCursor(next);
+  }, [persistFixedKey]);
   const goPrevious = useCallback(() => {
-    setCursor((value) => (value === 0 ? list.length - 1 : value - 1));
-  }, [list.length]);
+    const next = cursorRef.current === 0 ? list.length - 1 : cursorRef.current - 1;
+    persistFixedKey(next);
+    setCursor(next);
+  }, [list.length, persistFixedKey]);
   const togglePaused = useCallback(() => setPaused((value) => !value), []);
 
   const total = list.length;
@@ -100,12 +113,6 @@ export function useWallpaperRotation(
     const timer = window.setTimeout(() => setCursor((value) => value + 1), intervalMs);
     return () => window.clearTimeout(timer);
   }, [cursor, order, intervalMs, paused, mode, list.length]);
-
-  const currentKey = current ? keyOfRef.current(current) : null;
-  useEffect(() => {
-    if (mode !== 'fixed' || !currentKey) return;
-    onFixedKeyRef.current?.(currentKey);
-  }, [mode, currentKey]);
 
   return {
     current,

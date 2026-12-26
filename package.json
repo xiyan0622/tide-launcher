@@ -1,7 +1,7 @@
 {
   "name": "wuthering-waves-launch-deck",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "license": "MIT",
   "type": "module",
   "description": "潮汐启动台 — 一个用 React、Tauri 和 ww-manager 构建的非官方《鸣潮》Windows 桌面启动器。开源版自带原创潮汐背景，可选下载官方壁纸到本机使用。",

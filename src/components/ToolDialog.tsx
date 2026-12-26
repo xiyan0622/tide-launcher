@@ -19,8 +19,10 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   TriangleAlert,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -39,10 +41,12 @@ import type {
   ToolJobKind,
 } from '../api/types';
 import { SERVER_NAMES, toolById } from '../data/mock';
+import { LaunchSettingsPanel } from './LaunchSettingsPanel';
 
 const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   cleanup: HardDrive,
   settings: SlidersHorizontal,
+  launch: Wrench,
   incremental: ArrowDownToLine,
   verify: ShieldCheck,
 };
@@ -50,6 +54,7 @@ const TOOL_ICONS: Record<ToolId, LucideIcon> = {
 const FOOTNOTES: Record<ToolId, string> = {
   cleanup: '仅清理 ww-manager 托管的缓存与档位；每次删除前都会再次确认。',
   settings: '修改会交给 ww-manager 校验并写入用户配置；不会改动游戏存档。',
+  launch: '启动设置保存在启动器自己的 config.ini，仅影响 Linux 下的游戏启动；不会改动游戏文件。',
   incremental: '下载只写入增量缓存；应用会修改游戏文件，必须先关闭游戏。',
   verify: '校验针对公共资源与当前档位；发现缺失或损坏时会联网补齐。',
 };
@@ -60,6 +65,7 @@ interface ToolDialogProps {
   onClose: () => void;
   onCacheModeChange: (mode: CacheMode) => void;
   onStartToolJob: (kind: ToolJobKind) => void;
+  onOpenSetup: () => void;
 }
 
 interface DialogNotice {
@@ -83,6 +89,7 @@ export function ToolDialog({
   onClose,
   onCacheModeChange,
   onStartToolJob,
+  onOpenSetup,
 }: ToolDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -202,6 +209,15 @@ export function ToolDialog({
               onNotice={setNotice}
               onLockChange={setLocked}
               onCacheModeChange={onCacheModeChange}
+              onOpenSetup={onOpenSetup}
+            />
+          )}
+          {tool === 'launch' && (
+            <LaunchSettingsPanel
+              api={api}
+              onNotice={setNotice}
+              onLockChange={setLocked}
+              onOpenSetup={onOpenSetup}
             />
           )}
           {tool === 'incremental' && (
@@ -720,6 +736,7 @@ interface SettingsPanelProps {
   onNotice: (notice: DialogNotice | null) => void;
   onLockChange: (locked: boolean) => void;
   onCacheModeChange: (mode: CacheMode) => void;
+  onOpenSetup: () => void;
 }
 
 function SettingsPanel({
@@ -727,6 +744,7 @@ function SettingsPanel({
   onNotice,
   onLockChange,
   onCacheModeChange,
+  onOpenSetup,
 }: SettingsPanelProps) {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -900,6 +918,15 @@ function SettingsPanel({
         </p>
         <div className="settings-summary__tools">
           <span className="count-chip">{settings.items.length} 项</span>
+          <button
+            type="button"
+            className="button button--outline button--small"
+            disabled={busy}
+            onClick={onOpenSetup}
+          >
+            <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
+            重新打开初始化引导
+          </button>
           <button
             type="button"
             className="tool-refresh"

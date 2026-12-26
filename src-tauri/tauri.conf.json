@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "鸣潮启动台",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "identifier": "com.wwlauncher.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -42,6 +42,11 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
+    "linux": {
+      "pacman": {
+        "pkgname": "ww-launcher-tauri"
+      }
+    },
     "shortDescription": "潮汐启动台 · 非官方开源启动器",
     "longDescription": "非官方《鸣潮》桌面启动器：潮汐驾驶台界面、原创默认背景与随壁纸变化的主题配色；通过 ww-manager 接入启动与切服、国际服缓存策略、校验修复、磁盘清理、工具设置、增量更新、上游更新提醒、更新计划确认，以及进入游戏时暂停更新并保留断点。"
   }

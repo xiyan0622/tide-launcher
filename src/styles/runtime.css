@@ -660,6 +660,209 @@
   gap: 8px;
 }
 
+/* Linux launch settings --------------------------------------------------- */
+
+.launch-panel {
+  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.launch-panel__setup {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.launch-runtime {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--ink-950);
+}
+
+.launch-runtime__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.launch-runtime__head h3 {
+  margin: 0 0 3px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.launch-runtime__head p {
+  max-width: 60ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.launch-runtime__facts {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.launch-runtime__facts > div {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  column-gap: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.launch-runtime__facts dt {
+  color: var(--text-muted);
+}
+
+.launch-runtime__facts dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.launch-runtime__warn {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--gold-bright);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.launch-runtime__warn svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.launch-runtime__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.launch-runtime__state {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.launch-runtime__live {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(214, 236, 255, 0.05);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.launch-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.launch-form__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.launch-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.launch-field--wide {
+  grid-column: 1 / -1;
+}
+
+.launch-field > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.launch-field input,
+.launch-field textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--ink-950);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.launch-field textarea {
+  min-height: 66px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.launch-field input::placeholder,
+.launch-field textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.launch-field input:focus-visible,
+.launch-field textarea:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
+}
+
+.launch-field input:disabled,
+.launch-field textarea:disabled {
+  opacity: 0.5;
+}
+
+.launch-field small {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.launch-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+
+.launch-checks .check {
+  white-space: normal;
+}
+
+.launch-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .launch-form__grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Tool settings ----------------------------------------------------------- */
 
 .settings-panel {

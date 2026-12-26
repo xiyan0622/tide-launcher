@@ -13,6 +13,16 @@ use tauri::{AppHandle, Emitter};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
 pub const RUN_EVENT: &str = "launcher://run-event";
 
 #[derive(Clone, Debug, Serialize)]
@@ -251,6 +261,7 @@ fn process_names() -> Vec<String> {
     ]
 }
 
+#[cfg(windows)]
 fn parse_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
@@ -275,6 +286,7 @@ pub struct GameProcess {
     pub pid: u32,
 }
 
+#[cfg(windows)]
 pub fn running_game_processes() -> Vec<GameProcess> {
     let wanted = process_names();
     let mut cmd = hidden_command("tasklist.exe");
@@ -301,6 +313,119 @@ pub fn running_game_processes() -> Vec<GameProcess> {
         }
     }
     result
+}
+
+#[cfg(unix)]
+fn proc_stat(pid: u32) -> Option<(char, u32)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = text.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let ppid = fields.next()?.parse().ok()?;
+    Some((state, ppid))
+}
+
+#[cfg(unix)]
+fn proc_cmdline_tokens(pid: u32) -> Vec<String> {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
+    };
+    raw.split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
+}
+
+#[cfg(unix)]
+fn process_display_name(token: &str) -> String {
+    let cleaned = token.replace('\\', "/");
+    cleaned
+        .rsplit('/')
+        .next()
+        .unwrap_or(token)
+        .to_string()
+}
+
+#[cfg(unix)]
+pub fn running_game_processes() -> Vec<GameProcess> {
+    let wanted = process_names();
+    let own = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == own {
+            continue;
+        }
+        if let Some((state, _)) = proc_stat(pid) {
+            if state == 'Z' || state == 'X' {
+                continue;
+            }
+        }
+        let tokens = proc_cmdline_tokens(pid);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let display = process_display_name(first);
+        let lower = display.to_ascii_lowercase();
+        if wanted.contains(&lower) {
+            result.push(GameProcess { name: display, pid });
+            continue;
+        }
+        if tokens.iter().any(|token| {
+            let lowered = token.replace('\\', "/").to_ascii_lowercase();
+            wanted.iter().any(|name| lowered.contains(name))
+        }) {
+            let matched = wanted
+                .iter()
+                .find(|name| {
+                    tokens.iter().any(|token| {
+                        token
+                            .replace('\\', "/")
+                            .to_ascii_lowercase()
+                            .contains(name.as_str())
+                    })
+                })
+                .cloned()
+                .unwrap_or(lower);
+            result.push(GameProcess {
+                name: matched,
+                pid,
+            });
+        }
+    }
+    result
+}
+
+#[cfg(unix)]
+fn descendants(pid: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut children: Vec<(u32, u32)> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Some((_, ppid)) = proc_stat(candidate) {
+            children.push((candidate, ppid));
+        }
+    }
+    let mut found = Vec::new();
+    let mut frontier = vec![pid];
+    while let Some(current) = frontier.pop() {
+        for (child, ppid) in &children {
+            if *ppid == current && !found.contains(child) && *child != pid {
+                found.push(*child);
+                frontier.push(*child);
+            }
+        }
+    }
+    found
 }
 
 /// Stop a child and every descendant it may have created. The launcher uses
@@ -334,9 +459,21 @@ pub fn terminate_process_tree(pid: u32) {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = pid;
+        let mut targets = descendants(pid);
+        targets.push(pid);
+        for target in &targets {
+            unsafe {
+                kill(*target as i32, SIGTERM);
+            }
+        }
+        thread::sleep(Duration::from_millis(200));
+        for target in &targets {
+            unsafe {
+                kill(*target as i32, SIGKILL);
+            }
+        }
     }
 }
 
@@ -362,11 +499,20 @@ pub fn force_kill_game_processes() -> KillResult {
         };
     }
     for process in &before {
-        let pid = process.pid.to_string();
-        let mut cmd = hidden_command("taskkill.exe");
-        cmd.args(["/PID", &pid, "/T", "/F"]);
-        let _ = cmd.output();
+        #[cfg(windows)]
+        {
+            let pid = process.pid.to_string();
+            let mut cmd = hidden_command("taskkill.exe");
+            cmd.args(["/PID", &pid, "/T", "/F"]);
+            let _ = cmd.output();
+        }
+        #[cfg(unix)]
+        {
+            terminate_process_tree(process.pid);
+        }
     }
+    #[cfg(unix)]
+    thread::sleep(Duration::from_millis(150));
     let after = running_game_processes();
     let killed = before
         .iter()
@@ -389,7 +535,7 @@ pub fn force_kill_game_processes() -> KillResult {
             ok: false,
             killed,
             remaining: after.len(),
-            message: format!("仍有进程未能结束：{names}。请以管理员身份在任务管理器中手动结束。"),
+            message: format!("仍有进程未能结束：{names}。请手动结束后重试。"),
         }
     }
 }

@@ -1,7 +1,9 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -293,37 +295,80 @@ fn ww_status_command(ww: &Path, game_dir: &Path) -> Command {
     cmd
 }
 
+fn status_from_detected(game_dir: &Path) -> Option<StatusInfo> {
+    let detected = crate::backend::detect_game_state(game_dir);
+    let version = detected.version?;
+    let server = detected.server?;
+    let tier = detected.active_tier.unwrap_or_else(|| "hd".to_string());
+    Some(StatusInfo {
+        ok: true,
+        server,
+        version,
+        tier_label: tier_display(&tier),
+        tier,
+        tier_unfinished: false,
+        tool_version: "—".to_string(),
+        latest_version: None,
+        game_dir: game_dir.to_string_lossy().into_owned(),
+        error: None,
+    })
+}
+
 pub fn get_status() -> StatusInfo {
     let cfg = config::load();
-    let Some(ww) = cfg.ww_exe.as_ref().filter(|p| p.is_file()) else {
-        return StatusInfo::error("找不到 ww.exe，请检查 config.ini 的 WwExe 或安装 ww-manager。");
-    };
     let Some(game_dir) = cfg.game_dir.as_ref().filter(|p| p.is_dir()) else {
         return StatusInfo::error(match cfg.game_dir.as_ref() {
             Some(path) => format!("找不到游戏目录：{}", path.display()),
             None => "找不到游戏目录，请检查 config.ini 的 GameDir。".to_string(),
         });
     };
+    let Some(ww) = cfg.ww_exe.as_ref().filter(|p| p.is_file()) else {
+        return status_from_detected(game_dir).unwrap_or_else(|| {
+            StatusInfo::error("找不到 ww.exe，请检查 config.ini 的 WwExe 或安装 ww-manager。")
+        });
+    };
     let captured = match process::capture(ww_status_command(ww, game_dir), STATUS_TIMEOUT) {
         Ok(value) => value,
-        Err(error) => return StatusInfo::error(format!("读取 ww status 失败：{error}")),
+        Err(error) => {
+            return status_from_detected(game_dir)
+                .unwrap_or_else(|| StatusInfo::error(format!("读取 ww status 失败：{error}")));
+        }
     };
     if captured.exit_code != 0 {
         let detail = combined_error(&captured);
-        return StatusInfo::error(if detail.is_empty() {
-            format!("读取 ww status 失败（退出码 {}）。", captured.exit_code)
-        } else {
-            format!("读取 ww status 失败：{detail}")
+        return status_from_detected(game_dir).unwrap_or_else(|| {
+            StatusInfo::error(if detail.is_empty() {
+                format!("读取 ww status 失败（退出码 {}）。", captured.exit_code)
+            } else {
+                format!("读取 ww status 失败：{detail}")
+            })
         });
     }
     match parse_status_output(&captured.stdout) {
         Ok(mut status) => {
+            let detected = crate::backend::detect_game_state(game_dir);
+            if !detected.installed_tiers.is_empty() {
+                if let Some(tier) = detected.active_tier {
+                    if status.tier != tier {
+                        status.tier_unfinished = false;
+                    }
+                    status.tier_label = tier_display(&tier);
+                    status.tier = tier;
+                }
+            }
+            if let Some(version) = detected.version {
+                status.version = version;
+            }
+            if let Some(server) = detected.server {
+                status.server = server;
+            }
             if status.game_dir.is_empty() {
                 status.game_dir = game_dir.to_string_lossy().into_owned();
             }
             status
         }
-        Err(error) => StatusInfo::error(format!("无法解析 ww status 输出：{error}")),
+        Err(error) => status_from_detected(game_dir)
+            .unwrap_or_else(|| StatusInfo::error(format!("无法解析 ww status 输出：{error}"))),
     }
 }
 
@@ -687,6 +732,7 @@ fn fast_status(state: &AppState, server_hint: Option<&str>) -> StatusInfo {
         return StatusInfo::error("找不到游戏目录，请检查 config.ini 的 GameDir。");
     };
     let launcher = launcher_config_json(game_dir);
+    let detected = crate::backend::detect_game_state(game_dir);
     let server = server_hint
         .filter(|value| SERVER_IDS.contains(value))
         .map(ToOwned::to_owned)
@@ -700,14 +746,16 @@ fn fast_status(state: &AppState, server_hint: Option<&str>) -> StatusInfo {
                 })
                 .and_then(|app_id| server_from_app_id(app_id.trim()).map(ToOwned::to_owned))
         })
+        .or_else(|| detected.server.clone())
         .unwrap_or_else(|| state.last_server());
     let version = launcher
         .as_ref()
         .and_then(|data| data.get("version"))
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .unwrap_or("—")
-        .to_string();
+        .map(ToOwned::to_owned)
+        .or_else(|| detected.version.clone())
+        .unwrap_or_else(|| "—".to_string());
     let state_path = game_dir.join(".ww_manager").join("state.json");
     let resource_state: Option<Value> = fs::read(&state_path)
         .ok()
@@ -722,6 +770,7 @@ fn fast_status(state: &AppState, server_hint: Option<&str>) -> StatusInfo {
             .and_then(Value::as_str)
             .map(str::to_ascii_lowercase)
             .filter(|value| valid_tier(value))
+            .or_else(|| detected.active_tier.clone())
             .unwrap_or_else(|| "sd".to_string())
     };
     let tier_unfinished = resource_state
@@ -761,6 +810,7 @@ fn current_server_fast(state: &AppState, game_dir: &Path) -> String {
             other => other.to_string(),
         })
         .and_then(|app_id| server_from_app_id(app_id.trim()).map(ToOwned::to_owned))
+        .or_else(|| crate::backend::detect_game_state(game_dir).server)
         .unwrap_or_else(|| state.last_server())
 }
 
@@ -897,6 +947,24 @@ struct SpawnedGame {
     child: Option<std::process::Child>,
 }
 
+#[cfg(not(windows))]
+fn spawn_game(cfg: &LauncherConfig, tier: &str) -> Result<SpawnedGame, String> {
+    let game_dir = cfg
+        .game_dir
+        .as_ref()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| "找不到游戏目录。".to_string())?;
+    let settings = config::LaunchSettings::from_config(cfg);
+    let mut log = |_line: String| {};
+    let spawned = crate::runtime::launch(&settings, game_dir, Some(tier), &mut log)?;
+    Ok(SpawnedGame {
+        _exe: crate::runtime::game_exe(&game_dir),
+        elevated: false,
+        child: Some(spawned.child),
+    })
+}
+
+#[cfg(windows)]
 fn spawn_game(cfg: &LauncherConfig, tier: &str) -> Result<SpawnedGame, String> {
     let exe = cfg
         .game_exe
@@ -918,14 +986,7 @@ fn spawn_game(cfg: &LauncherConfig, tier: &str) -> Result<SpawnedGame, String> {
         .stderr(Stdio::null());
     let extra = cfg.game_args.trim();
     if !extra.is_empty() {
-        #[cfg(windows)]
-        {
-            cmd.raw_arg(format!(" {extra}"));
-        }
-        #[cfg(not(windows))]
-        {
-            cmd.args(extra.split_whitespace());
-        }
+        cmd.raw_arg(format!(" {extra}"));
     }
     match cmd.spawn() {
         Ok(child) => Ok(SpawnedGame {
@@ -934,24 +995,17 @@ fn spawn_game(cfg: &LauncherConfig, tier: &str) -> Result<SpawnedGame, String> {
             child: Some(child),
         }),
         Err(error) if error.raw_os_error() == Some(740) => {
-            #[cfg(windows)]
-            {
-                let mut parameters = format!("-krqlv={tier}");
-                if !extra.is_empty() {
-                    parameters.push(' ');
-                    parameters.push_str(extra);
-                }
-                spawn_game_elevated(&exe, game_dir, &parameters)?;
-                Ok(SpawnedGame {
-                    _exe: exe,
-                    elevated: true,
-                    child: None,
-                })
+            let mut parameters = format!("-krqlv={tier}");
+            if !extra.is_empty() {
+                parameters.push(' ');
+                parameters.push_str(extra);
             }
-            #[cfg(not(windows))]
-            {
-                Err(format!("{error}"))
-            }
+            spawn_game_elevated(&exe, game_dir, &parameters)?;
+            Ok(SpawnedGame {
+                _exe: exe,
+                elevated: true,
+                child: None,
+            })
         }
         Err(error) => Err(format!("{error}")),
     }
@@ -1054,6 +1108,13 @@ fn launch_game_after_prepare(
             "[提示] 游戏需要管理员权限，已通过 Windows 提权提示（UAC）启动。",
             Some("warn"),
         );
+    }
+    if let Some(mut child) = game.child.take() {
+        let _ = std::thread::Builder::new()
+            .name("ww-game-wait".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
     }
     emit_stage(app, action, "done", 100);
     emit_log(
@@ -1850,7 +1911,14 @@ pub fn system_action(action: &str) -> ActionResult {
                         .to_string(),
                 };
             };
-            spawn_opener("explorer.exe", dir, "已打开游戏目录。")
+            #[cfg(windows)]
+            {
+                spawn_opener("explorer.exe", dir, "已打开游戏目录。")
+            }
+            #[cfg(not(windows))]
+            {
+                spawn_opener("xdg-open", dir, "已打开游戏目录。")
+            }
         }
         "config" => {
             if !cfg.config_file.is_file() {
@@ -1859,7 +1927,14 @@ pub fn system_action(action: &str) -> ActionResult {
                     message: format!("找不到启动器配置文件：{}", cfg.config_file.display()),
                 };
             }
-            spawn_opener("notepad.exe", &cfg.config_file, "已用记事本打开启动器配置。")
+            #[cfg(windows)]
+            {
+                spawn_opener("notepad.exe", &cfg.config_file, "已用记事本打开启动器配置。")
+            }
+            #[cfg(not(windows))]
+            {
+                spawn_opener("xdg-open", &cfg.config_file, "已打开启动器配置。")
+            }
         }
         "github" => open_external(GITHUB_REPO_URL, "已在浏览器打开 ww-manager 的 GitHub 项目。"),
         other => ActionResult {
@@ -2298,15 +2373,23 @@ pub fn run_game_download(
         return OperationResult::failure(ACTION, message, Some(exit_code), finish_status());
     }
     // Remember where the game exe landed so the launcher can start it.
-    let direct = game_dir.join("Wuthering Waves.exe");
-    let nested = game_dir.join("Wuthering Waves Game").join("Wuthering Waves.exe");
-    let (dir_for_cfg, exe_for_cfg) = if direct.is_file() {
-        (game_dir.clone(), direct)
-    } else if nested.is_file() {
-        (game_dir.join("Wuthering Waves Game"), nested)
-    } else {
-        (game_dir.clone(), direct)
+    #[cfg(windows)]
+    let (dir_for_cfg, exe_for_cfg) = {
+        let direct = game_dir.join("Wuthering Waves.exe");
+        let nested = game_dir.join("Wuthering Waves Game").join("Wuthering Waves.exe");
+        if direct.is_file() {
+            (game_dir.clone(), direct)
+        } else if nested.is_file() {
+            (game_dir.join("Wuthering Waves Game"), nested)
+        } else {
+            (game_dir.clone(), direct)
+        }
     };
+    #[cfg(not(windows))]
+    let (dir_for_cfg, exe_for_cfg) = (
+        game_dir.clone(),
+        crate::runtime::game_exe(&game_dir),
+    );
     if exe_for_cfg.is_file() {
         let dir_text = dir_for_cfg.to_string_lossy().into_owned();
         let exe_text = exe_for_cfg.to_string_lossy().into_owned();

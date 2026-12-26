@@ -167,6 +167,27 @@ export default function App() {
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [setupDismissed, setSetupDismissed] = useState(false);
+  const [setupRequested, setSetupRequested] = useState(false);
+  const [runtimeSupported, setRuntimeSupported] = useState(false);
+
+  useEffect(() => {
+    if (api.mode !== 'native') {
+      setRuntimeSupported(false);
+      return;
+    }
+    let alive = true;
+    api
+      .runtimeStatus()
+      .then((next) => {
+        if (alive) setRuntimeSupported(next.supported);
+      })
+      .catch(() => {
+        if (alive) setRuntimeSupported(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api]);
   const [backendBusy, setBackendBusy] = useState<'update' | null>(null);
   const [backendChecking, setBackendChecking] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -726,6 +747,7 @@ export default function App() {
       operationActiveRef.current =
         toolJobRef.current !== null || cacheSaving || killBusy || killConfirmOpen || resumeBusy;
       if (succeeded) scheduleActivityDismiss();
+      void refreshBackendInfo();
       void refreshUpdateReminder();
       void refreshUpdatePlan();
     }
@@ -908,7 +930,12 @@ export default function App() {
   };
 
   const handleSetupFinished = () => {
+    setSetupRequested(false);
     setSetupDismissed(true);
+    void api
+      .backgroundStatus()
+      .then(applyBackgroundStatus)
+      .catch(() => {});
     void refreshBackendInfo();
     void (async () => {
       try {
@@ -1226,7 +1253,31 @@ export default function App() {
     setLiveMessage(`国际服缓存策略已同步为「${CACHE_LABEL[mode]}」`);
   };
 
-  const handleSystemAction = async (action: 'open-dir' | 'config' | 'force-kill') => {
+  const handleSystemAction = async (
+    action: 'open-dir' | 'config' | 'force-kill' | 'pick-game-dir',
+  ) => {
+    if (action === 'pick-game-dir') {
+      if (operationActiveRef.current) {
+        notify('任务正在进行中，请等待完成后再修改游戏目录。', 'error');
+        return;
+      }
+      try {
+        const picked = await api.pickGameDir();
+        if (!picked) return;
+        const next = await api.setGameDir(picked.path);
+        setBackendInfo(next);
+        setLiveMessage(`游戏目录已更新：${next.gameDir ?? picked.path}`);
+        notify('游戏目录已更新', 'success');
+        try {
+          applyStatus(await api.getStatus());
+        } catch {
+          // Keep the newly saved directory even when the status probe fails.
+        }
+      } catch (error) {
+        notify(`修改游戏目录失败：${errorText(error)}`, 'error');
+      }
+      return;
+    }
     if (action === 'force-kill') {
       if (operationActiveRef.current) {
         notify('任务正在进行中，请等待完成后再结束游戏。', 'error');
@@ -1346,6 +1397,12 @@ export default function App() {
     window.requestAnimationFrame(() => utilityToggleRef.current?.focus());
   };
 
+  const handleOpenSetup = () => {
+    setOpenTool(null);
+    setSetupRequested(true);
+    setSetupDismissed(false);
+  };
+
   const handleSelectServer = (server: ServerId) => {
     if (
       launchLock.current ||
@@ -1458,6 +1515,9 @@ export default function App() {
     launchMeta = '启动后自动记录运行状态 · 更新永远不会锁住进入游戏';
   }
 
+  const gameMissing =
+    api.mode === 'native' && backendInfo !== null && backendInfo.installed && !backendInfo.gameExe;
+
   return (
     <div
       className="tide-root"
@@ -1512,6 +1572,8 @@ export default function App() {
             planVisible={updatePlanVisible}
             status={status}
             statusPhase={statusPhase}
+            gameMissing={gameMissing}
+            reminder={updateReminder}
             latestVersions={latestVersions}
             versionsChecking={versionsChecking}
             refreshing={refreshing}
@@ -1548,12 +1610,7 @@ export default function App() {
             reminder={updateReminder?.available ? updateReminder : null}
             reminderDismissed={updateReminderDismissed}
             predownloadDisabled={auxLocked || backendUpdating}
-            gameMissing={
-              api.mode === 'native' &&
-              backendInfo !== null &&
-              backendInfo.installed &&
-              !backendInfo.gameExe
-            }
+            gameMissing={gameMissing}
             onReminderStart={handleUpdateReminderStart}
             onReminderLater={handleUpdateReminderLater}
             onGameDownload={() => setGameDownloadOpen(true)}
@@ -1571,6 +1628,8 @@ export default function App() {
             cacheSaving={cacheSaving}
             onlySwitch={onlySwitch}
             forceVerify={forceVerify}
+            runtimeSupported={runtimeSupported}
+            gameMissing={gameMissing}
             onClose={() => setToolMenuOpen(false)}
             onToolOpen={handleToolOpen}
             onCacheChange={(mode) => void handleCacheChange(mode)}
@@ -1589,6 +1648,7 @@ export default function App() {
           onClose={handleToolClose}
           onCacheModeChange={handleCacheModeFromSettings}
           onStartToolJob={(kind) => trackToolTask(startToolJob(kind))}
+          onOpenSetup={handleOpenSetup}
         />
       )}
 
@@ -1697,14 +1757,19 @@ export default function App() {
 
       {api.mode === 'native' &&
         backendInfo !== null &&
-        !setupDismissed &&
-        (!backendInfo.installed || !backendInfo.gameDir) && (
+        (setupRequested ||
+          (!setupDismissed && (!backendInfo.installed || !backendInfo.gameDir))) && (
           <SetupDialog
             api={api}
             info={backendInfo}
             onInfoChange={setBackendInfo}
+            onBackgroundChange={applyBackgroundStatus}
+            onWallpaperPackChange={applyWallpaperPack}
             onFinished={handleSetupFinished}
-            onClose={() => setSetupDismissed(true)}
+            onClose={() => {
+              setSetupRequested(false);
+              setSetupDismissed(true);
+            }}
           />
         )}
 

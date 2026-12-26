@@ -641,7 +641,7 @@ pub fn pick_directory() -> Result<Option<PathBuf>, String> {
 
 #[cfg(not(windows))]
 pub fn pick_directory() -> Result<Option<PathBuf>, String> {
-    Err("选择自定义背景目前只支持 Windows。".to_string())
+    crate::dialog::pick_folder("选择自定义背景目录（只读取这一层里的图片）")
 }
 
 #[cfg(windows)]
@@ -685,5 +685,9 @@ pub fn pick_image() -> Result<Option<PathBuf>, String> {
 
 #[cfg(not(windows))]
 pub fn pick_image() -> Result<Option<PathBuf>, String> {
-    Err("选择自定义背景目前只支持 Windows。".to_string())
+    let patterns = SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|extension| format!("*.{extension}"))
+        .collect::<Vec<_>>();
+    crate::dialog::pick_file("选择自定义背景图片", "图片", &patterns)
 }

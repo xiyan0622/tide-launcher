@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -164,6 +165,9 @@ export function TideWallpaperControls({
 interface StatusPanelProps {
   status: StatusInfo;
   statusPhase: ConnectionState;
+  gameMissing: boolean;
+  reminder: UpdateReminder | null;
+  hasPlan: boolean;
   latestVersions: LatestVersions | null;
   versionsChecking: boolean;
   refreshing: boolean;
@@ -179,6 +183,9 @@ interface StatusPanelProps {
 function StatusPanel({
   status,
   statusPhase,
+  gameMissing,
+  reminder,
+  hasPlan,
   latestVersions,
   versionsChecking,
   refreshing,
@@ -221,8 +228,12 @@ function StatusPanel({
   let note: string;
   if (loading) {
     note = '正在读取当前游戏、档位与工具状态…';
+  } else if (gameMissing) {
+    note = '未检测到游戏本体：选择服务器与画质档位后点击「下载游戏」；Linux 上还需在「启动设置 → Linux 运行环境」安装 dwproton 与 Wine prefix。';
   } else if (!status.ok) {
     note = status.error ? `状态读取失败：${status.error}` : '状态读取失败，请检查启动配置。';
+  } else if (gameUpdateAvailable && reminder !== null && !reminder.available && !hasPlan) {
+    note = `当前版本 ${status.version} 与最新 ${currentLatest?.version} 之间没有可用增量包，请重新下载游戏本体。`;
   } else if (busy) {
     const stage =
       busy.stage === 'checking'
@@ -326,6 +337,8 @@ interface TideRailProps {
   planVisible: boolean;
   status: StatusInfo;
   statusPhase: ConnectionState;
+  gameMissing: boolean;
+  reminder: UpdateReminder | null;
   latestVersions: LatestVersions | null;
   versionsChecking: boolean;
   refreshing: boolean;
@@ -358,6 +371,8 @@ export function TideRail({
   planVisible,
   status,
   statusPhase,
+  gameMissing,
+  reminder,
   latestVersions,
   versionsChecking,
   refreshing,
@@ -397,6 +412,9 @@ export function TideRail({
           <StatusPanel
             status={status}
             statusPhase={statusPhase}
+            gameMissing={gameMissing}
+            reminder={reminder}
+            hasPlan={Boolean(plan?.available && plan.ready)}
             latestVersions={latestVersions}
             versionsChecking={versionsChecking}
             refreshing={refreshing}
@@ -774,10 +792,11 @@ export function TideHelm({
 /* Upward utility popover                                                     */
 /* -------------------------------------------------------------------------- */
 
-const TOOL_ICONS: Record<'verify' | 'cleanup' | 'settings', LucideIcon> = {
+const TOOL_ICONS: Record<'verify' | 'cleanup' | 'settings' | 'launch', LucideIcon> = {
   verify: ShieldCheck,
   cleanup: HardDrive,
   settings: SlidersHorizontal,
+  launch: Wrench,
 };
 const UTILITY_TOOLS: Array<'verify' | 'cleanup' | 'settings'> = ['verify', 'cleanup', 'settings'];
 
@@ -790,12 +809,14 @@ interface TideUtilityPanelProps {
   cacheSaving: boolean;
   onlySwitch: boolean;
   forceVerify: boolean;
+  runtimeSupported: boolean;
+  gameMissing: boolean;
   onClose: () => void;
   onToolOpen: (tool: ToolId) => void;
   onCacheChange: (mode: CacheMode) => void;
   onOnlySwitchChange: (checked: boolean) => void;
   onForceVerifyChange: (checked: boolean) => void;
-  onSystemAction: (action: 'open-dir' | 'config' | 'force-kill') => void;
+  onSystemAction: (action: 'open-dir' | 'config' | 'force-kill' | 'pick-game-dir') => void;
 }
 
 export function TideUtilityPanel({
@@ -807,6 +828,8 @@ export function TideUtilityPanel({
   cacheSaving,
   onlySwitch,
   forceVerify,
+  runtimeSupported,
+  gameMissing,
   onClose,
   onToolOpen,
   onCacheChange,
@@ -857,8 +880,22 @@ export function TideUtilityPanel({
         </button>
       </div>
 
+      {gameMissing && (
+        <div className="tide-init-prompt" role="status">
+          <p>
+            未检测到游戏本体：选择服务器与画质档位后点击「下载游戏」；Linux 上还需在「启动设置 → Linux 运行环境」安装
+            dwproton 与 Wine prefix。
+          </p>
+        </div>
+      )}
+      {runtimeSupported && !gameMissing && (
+        <p className="setup-step__hint">
+          Linux 上首次运行前，请在「启动设置 → Linux 运行环境」安装 dwproton 与 Wine prefix。
+        </p>
+      )}
+
       <div className="utility-grid">
-        {UTILITY_TOOLS.map((id) => {
+        {(runtimeSupported ? [...UTILITY_TOOLS, 'launch' as const] : UTILITY_TOOLS).map((id) => {
           const tool = toolById(id);
           const Icon = TOOL_ICONS[id];
           return (
@@ -951,6 +988,9 @@ export function TideUtilityPanel({
       </div>
 
       <div className="utility-quick tide-quick">
+        <button type="button" disabled={controlsDisabled} onClick={() => onSystemAction('pick-game-dir')}>
+          修改游戏目录
+        </button>
         <button type="button" disabled={controlsDisabled} onClick={() => onSystemAction('open-dir')}>
           打开游戏目录
         </button>

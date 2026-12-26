@@ -8,9 +8,11 @@ mod backend;
 mod background;
 mod cleanup;
 mod config;
+mod dialog;
 mod download;
 mod process;
 mod reminder;
+mod runtime;
 mod state;
 mod transfer;
 mod update_plan;
@@ -156,6 +158,95 @@ async fn unset_setting(
 ) -> Result<ww::SettingMutation, String> {
     let state = state.inner().clone();
     blocking(move || ww::unset_setting(&state, &key)).await?
+}
+
+#[tauri::command]
+async fn launch_settings() -> Result<config::LaunchSettings, String> {
+    blocking(|| {
+        let cfg = config::load();
+        Ok(config::LaunchSettings::from_config(&cfg))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn save_launch_settings(
+    settings: config::LaunchSettings,
+) -> Result<config::LaunchSettings, String> {
+    blocking(move || {
+        config::save_launch_settings(&settings)?;
+        Ok(config::LaunchSettings::from_config(&config::load()))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn runtime_status() -> Result<runtime::RuntimeStatus, String> {
+    blocking(|| {
+        let cfg = config::load();
+        let settings = config::LaunchSettings::from_config(&cfg);
+        Ok(runtime::status(&settings, cfg.game_dir.as_deref()))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn runtime_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<runtime::RuntimeStatus, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let _guard = state.try_acquire_kind(runtime::RUNTIME_ACTION)?;
+        state.clear_cancel();
+        let cfg = config::load();
+        let Some(game_dir) = cfg.game_dir.clone().filter(|path| path.is_dir()) else {
+            return Err("找不到游戏目录，请先选择安装游戏本体的目录。".to_string());
+        };
+        let settings = config::LaunchSettings::from_config(&cfg);
+        process::emit_log(
+            &app,
+            runtime::RUNTIME_ACTION,
+            "[开始] 准备安装 Linux 运行环境（dwproton + Wine prefix）…",
+            None,
+        );
+        let mut log = |line: String| {
+            process::emit_log(&app, runtime::RUNTIME_ACTION, line, None);
+        };
+        let result = runtime::setup(&settings, &game_dir, Some(&state), &mut log);
+        let cancelled = state.is_cancelled();
+        state.clear_cancel();
+        match result {
+            Ok(status) => {
+                process::emit_log(
+                    &app,
+                    runtime::RUNTIME_ACTION,
+                    "[完成] Linux 运行环境已就绪。",
+                    Some("success"),
+                );
+                Ok(status)
+            }
+            Err(message) if cancelled || message == "已取消" => {
+                process::emit_log(
+                    &app,
+                    runtime::RUNTIME_ACTION,
+                    "[提示] 已取消安装 Linux 运行环境。",
+                    Some("warn"),
+                );
+                Err("已取消安装 Linux 运行环境".to_string())
+            }
+            Err(message) => {
+                process::emit_log(
+                    &app,
+                    runtime::RUNTIME_ACTION,
+                    format!("[错误] 安装 Linux 运行环境失败：{message}"),
+                    Some("error"),
+                );
+                Err(message)
+            }
+        }
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -380,6 +471,10 @@ pub fn run() {
             get_settings,
             set_setting,
             unset_setting,
+            launch_settings,
+            save_launch_settings,
+            runtime_status,
+            runtime_install,
             cleanup_summary,
             cleanup_delete,
             system_action,

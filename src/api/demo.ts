@@ -26,10 +26,12 @@ import type {
   LatestVersions,
   LauncherApi,
   LaunchRequest,
+  LaunchSettings,
   OperationResult,
   PendingDownload,
   RunEvent,
   RunEventListener,
+  RuntimeStatus,
   SettingItem,
   SettingMutation,
   SettingsPayload,
@@ -363,6 +365,11 @@ export function createDemoApi(): LauncherApi {
     uvReady: true,
     gameDir: status.gameDir,
     gameExe: `${status.gameDir}\\Wuthering Waves.exe`,
+    gameInitialized: true,
+    gameVersion: status.version,
+    gameServer: status.server,
+    gameTier: status.tier,
+    gameDetected: true,
     gameDirMissing: null,
     error: null,
   });
@@ -849,6 +856,43 @@ export function createDemoApi(): LauncherApi {
         notice: `已清除 ${key} 的自定义值（演示）`,
         cacheMode: key === 'checkout.cache_mode' && isCacheMode(fallbackMode) ? fallbackMode : null,
       };
+    },
+    async runtimeStatus(): Promise<RuntimeStatus> {
+      await wait(40);
+      return {
+        supported: false,
+        ready: false,
+        protonVersion: null,
+        protonDir: null,
+        prefixReady: false,
+        prefixDir: '',
+        linuxHome: '',
+        gameExeExists: false,
+        missingTools: [],
+      };
+    },
+    async runtimeInstall(): Promise<RuntimeStatus> {
+      throw new Error('浏览器预览无法安装 Linux 运行环境。');
+    },
+    async launchSettings(): Promise<LaunchSettings> {
+      await wait(40);
+      return {
+        launchCommand: '',
+        protonVersion: 'latest',
+        protonDir: '',
+        prefixPath: '',
+        resolution: '',
+        fullscreen: false,
+        extraArgs: '',
+        gamescope: false,
+        gamemode: true,
+        fpsOverlay: false,
+        envVars: '',
+      };
+    },
+    async saveLaunchSettings(next: LaunchSettings): Promise<LaunchSettings> {
+      await wait(120);
+      return clone(next);
     },
     async cleanupSummary(): Promise<CleanupSummary> {
       await wait(180);

@@ -4,6 +4,7 @@ import {
   HardDrive,
   ShieldCheck,
   SlidersHorizontal,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { TOOLS, type ToolId } from '../data/mock';
@@ -11,6 +12,7 @@ import { TOOLS, type ToolId } from '../data/mock';
 const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   cleanup: HardDrive,
   settings: SlidersHorizontal,
+  launch: Wrench,
   incremental: ArrowDownToLine,
   verify: ShieldCheck,
 };

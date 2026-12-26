@@ -2,7 +2,7 @@ import type { WallpaperTheme } from '../data/wallpaperTypes';
 
 export type ServerId = 'cn' | 'bilibili' | 'global';
 export type CacheMode = 'auto' | 'full' | 'patch';
-export type ToolId = 'cleanup' | 'settings' | 'incremental' | 'verify';
+export type ToolId = 'cleanup' | 'settings' | 'launch' | 'incremental' | 'verify';
 export type LaunchStage = 'checking' | 'switching' | 'launching' | 'done';
 export type IncrementalMode = 'download' | 'apply';
 export type ToolJobKind = 'verify' | IncrementalMode;
@@ -38,6 +38,11 @@ export interface BackendInfo {
   uvReady: boolean;
   gameDir: string | null;
   gameExe: string | null;
+  gameInitialized: boolean;
+  gameVersion: string | null;
+  gameServer: string | null;
+  gameTier: string | null;
+  gameDetected: boolean;
   gameDirMissing: string | null;
   error: string | null;
 }
@@ -118,6 +123,34 @@ export interface SettingMutation {
   settings: SettingsPayload;
   notice: string;
   cacheMode: CacheMode | null;
+}
+
+/** Linux game runtime state (dwproton + Wine prefix). Windows reports supported: false. */
+export interface RuntimeStatus {
+  supported: boolean;
+  ready: boolean;
+  protonVersion: string | null;
+  protonDir: string | null;
+  prefixReady: boolean;
+  prefixDir: string;
+  linuxHome: string;
+  gameExeExists: boolean;
+  missingTools: string[];
+}
+
+/** Launcher-local launch settings stored in config.ini. */
+export interface LaunchSettings {
+  launchCommand: string;
+  protonVersion: string;
+  protonDir: string;
+  prefixPath: string;
+  resolution: string;
+  fullscreen: boolean;
+  extraArgs: string;
+  gamescope: boolean;
+  gamemode: boolean;
+  fpsOverlay: boolean;
+  envVars: string;
 }
 
 export interface CleanupUsage {
@@ -284,6 +317,10 @@ export interface LauncherApi {
   getSettings(): Promise<SettingsPayload>;
   setSetting(key: string, value: string): Promise<SettingMutation>;
   unsetSetting(key: string): Promise<SettingMutation>;
+  runtimeStatus(): Promise<RuntimeStatus>;
+  runtimeInstall(): Promise<RuntimeStatus>;
+  launchSettings(): Promise<LaunchSettings>;
+  saveLaunchSettings(settings: LaunchSettings): Promise<LaunchSettings>;
   cleanupSummary(): Promise<CleanupSummary>;
   cleanupDelete(request: CleanupDeleteRequest): Promise<CleanupDeleteResult>;
   systemAction(action: 'open-dir' | 'config' | 'github'): Promise<ActionResult>;

@@ -66,6 +66,12 @@ export const TOOLS: ToolMeta[] = [
     dialogSubtitle: '这些是 ww-manager 的用户级设置，修改由 ww config 校验并保存。',
   },
   {
+    id: 'launch',
+    title: '启动设置',
+    subtitle: 'Linux 运行环境与启动参数',
+    dialogSubtitle: '配置 Linux 下的 dwproton、prefix 与启动选项；保存在启动器自己的 config.ini。',
+  },
+  {
     id: 'incremental',
     title: '增量更新',
     subtitle: '下载 / 应用增量包',
